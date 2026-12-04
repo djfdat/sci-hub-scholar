@@ -1,3 +1,5 @@
+const extensionStorage = (typeof browser !== "undefined" ? browser : chrome).storage.local;
+
 const btnClearCachedDOIs = document.getElementById("ClearCachedDOIs");
 const btnRefreshCacheSize = document.getElementById("RefreshCacheSize");
 const customSciHubUrlInput = document.getElementById("customSciHubUrl");
@@ -11,7 +13,7 @@ const saveStatusSpan = document.getElementById("saveStatus");
  */
 async function UpdateCurrentCachedDOIsCount() {
 	try {
-		const result = await browser.storage.local.get();
+		const result = await extensionStorage.get();
 		let count = 0;
 		// Iterate over all stored items and count only those that are actual DOI caches,
 		// excluding known configuration keys.
@@ -47,7 +49,7 @@ async function UpdateCurrentCachedDOIsCount() {
 async function clearCachedDOIs() {
 	console.log("Clearing Cached DOIs (excluding config keys)");
 	try {
-		const allItems = await browser.storage.local.get();
+		const allItems = await extensionStorage.get();
 		const keysToRemove = [];
 		for (const key in allItems) {
 			// Identify keys that are not part of the reserved configuration set.
@@ -60,7 +62,7 @@ async function clearCachedDOIs() {
 			}
 		}
 		if (keysToRemove.length > 0) {
-			await browser.storage.local.remove(keysToRemove);
+			await extensionStorage.remove(keysToRemove);
 			console.log("Removed DOI cache keys:", keysToRemove);
 		} else {
 			console.log("No DOI cache keys found to remove.");
@@ -78,7 +80,7 @@ async function clearCachedDOIs() {
  */
 async function loadCustomUrl() {
 	try {
-		const result = await browser.storage.local.get("customSciHubUrlValue");
+		const result = await extensionStorage.get("customSciHubUrlValue");
 		if (result && result.customSciHubUrlValue) {
 			customSciHubUrlInput.value = result.customSciHubUrlValue;
 		} else {
@@ -112,12 +114,12 @@ async function saveCustomUrl() {
 				saveStatusSpan.style.color = "red";
 				return;
 			}
-			await browser.storage.local.set({ customSciHubUrlValue: urlToSave });
+			await extensionStorage.set({ customSciHubUrlValue: urlToSave });
 			saveStatusSpan.textContent = "Saved!";
 			saveStatusSpan.style.color = "green";
 		} else {
 			// If input is empty, remove the custom URL setting to revert to automatic/default
-			await browser.storage.local.remove("customSciHubUrlValue");
+			await extensionStorage.remove("customSciHubUrlValue");
 			saveStatusSpan.textContent = "Cleared. Using automatic URL.";
 			saveStatusSpan.style.color = "orange";
 		}

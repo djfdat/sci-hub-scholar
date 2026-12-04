@@ -4,7 +4,7 @@
   "short_name": "SciHubScholar",
   "description": "Modifies search result links from Google Scholar to Sci-Hub pages",
   "homepage_url": "https://github.com/djfdat/sci-hub-scholar",
-  "version": "1.4",
+  "version": "1.5",
   "incognito": "spanning",
   "icons": {
     "48": "icons/book.svg",
@@ -12,9 +12,8 @@
   },
   "web_accessible_resources": [],
   "permissions": [
-    "https://api.crossref.org/works?query=*",
-    "https://en.wikipedia.org/wiki/Sci-Hub",
-    "webRequest",
+    "https://api.crossref.org/*",
+    "https://en.wikipedia.org/w/api.php*",
     "storage",
     "unlimitedStorage"
   ],

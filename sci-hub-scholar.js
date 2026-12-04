@@ -37,14 +37,37 @@ const IMG_STATUS = {
 
 const regex = '(10[.][0-9]{4,}(?:[.][0-9]+)*/(?:(?![%"#? ])\\S)+)';
 
-const WIKIPEDIA_PAGE = "https://en.wikipedia.org/wiki/Sci-Hub";
+const WIKIPEDIA_API_URL =
+  "https://en.wikipedia.org/w/api.php?action=parse&page=Sci-Hub&prop=text&section=0&format=json&origin=*";
 const MIN_SCORE = 40;
+
+const extensionStorage = (typeof browser !== "undefined" ? browser : chrome).storage.local;
 
 const SKIP_DOI_CACHE_LOOKUP = false;
 const SKIP_DOI_URL_LOOKUP = false;
 const SKIP_DOI_CROSSREF_LOOKUP = false;
 
-let SCIHUB_QUERY = "https://sci-hub.se/";
+// BEGIN SCIHUB_DOMAINS (managed by scripts/update_domains.py)
+const DEFAULT_SCIHUB_DOMAINS = [
+  "https://sci-hub.ru/",
+  "https://sci-hub.su/",
+  "https://sci-hub.st/",
+  "https://sci-hub.red/",
+  "https://sci-hub.box/",
+];
+// END SCIHUB_DOMAINS
+
+const DEFAULT_SCIHUB_URL = DEFAULT_SCIHUB_DOMAINS[0];
+let SCIHUB_QUERY = DEFAULT_SCIHUB_URL;
+
+/**
+ * Ensures a base URL ends with a single trailing slash.
+ * @param {string} url
+ * @returns {string}
+ */
+function normalizeBaseUrl(url) {
+  return url.replace(/\/+$/, "") + "/";
+}
 
 
 class RequestQueue {
@@ -146,16 +169,16 @@ async function updateSciHubUrl() {
   let customUrlProcessed = false;
   try {
     // 1. Attempt to load and use custom Sci-Hub URL from storage
-    const customUrlData = await browser.storage.local.get("customSciHubUrlValue");
+    const customUrlData = await extensionStorage.get("customSciHubUrlValue");
     if (customUrlData && customUrlData.customSciHubUrlValue && customUrlData.customSciHubUrlValue.trim() !== "") {
       const potentialCustomUrl = customUrlData.customSciHubUrlValue.trim();
       // Basic validation for the custom URL
       if (potentialCustomUrl.startsWith("http://") || potentialCustomUrl.startsWith("https://")) {
-        SCIHUB_QUERY = potentialCustomUrl;
+        SCIHUB_QUERY = normalizeBaseUrl(potentialCustomUrl);
         console.log(`Using custom Sci-Hub URL: ${SCIHUB_QUERY}`);
         // Update 'last_sci_hub_url_update' to prevent immediate Wikipedia fetch
         // if custom URL is cleared before Wikipedia cache would normally expire.
-        await browser.storage.local.set({ last_sci_hub_url_update: Date.now() });
+        await extensionStorage.set({ last_sci_hub_url_update: Date.now() });
         customUrlProcessed = true;
         return; // Custom URL successfully applied
       } else {
@@ -172,31 +195,50 @@ async function updateSciHubUrl() {
 
   // 2. If no valid custom URL was used, proceed with Wikipedia fetch logic or use cached Wikipedia URL
   try {
-    const storedData = await browser.storage.local.get(["last_sci_hub_url_update", "sci_hub_url"]);
+    const storedData = await extensionStorage.get(["last_sci_hub_url_update", "sci_hub_url"]);
     const lastUpdateTimestamp = storedData.last_sci_hub_url_update || 0;
     const sixtyMinutes = 60 * 60 * 1000; // Cache Wikipedia URL for 60 minutes
 
     if (Date.now() > lastUpdateTimestamp + sixtyMinutes) {
       console.log("Attempting to fetch updated Sci-Hub URL from Wikipedia (cache expired or not present)...");
-      const response = await fetch(WIKIPEDIA_PAGE);
+      const response = await fetch(WIKIPEDIA_API_URL);
       if (!response.ok) {
         throw new Error(`Wikipedia fetch failed with status: ${response.status}`);
       }
-      const data = await response.text();
+      const payload = await response.json();
+      const data = payload && payload.parse && payload.parse.text && payload.parse.text["*"];
+      if (!data) {
+        throw new Error("Unexpected Wikipedia API response structure.");
+      }
       const parser = new DOMParser();
       const doc = parser.parseFromString(data, "text/html");
-      const links = doc.querySelectorAll("td.url>div>ul>li>span.url>a");
-      if (links.length > 0 && links[0].host) {
-        SCIHUB_QUERY = "https://" + links[0].host;
-        await browser.storage.local.set({
+      const rawLinks = Array.from(
+        doc.querySelectorAll("td.url a.external, td.url a[href^='http']")
+      );
+      const validLinks = rawLinks.filter((link) => {
+        try {
+          const parsed = new URL(link.href);
+          return (
+            (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+            parsed.host &&
+            !parsed.host.endsWith(".onion")
+          );
+        } catch {
+          return false;
+        }
+      });
+      if (validLinks.length > 0) {
+        const primaryHost = new URL(validLinks[0].href).host;
+        SCIHUB_QUERY = normalizeBaseUrl("https://" + primaryHost);
+        await extensionStorage.set({
           sci_hub_url: SCIHUB_QUERY, // Cache the Wikipedia-fetched URL
           last_sci_hub_url_update: Date.now()
         });
         console.log(`Sci-Hub URL updated from Wikipedia: ${SCIHUB_QUERY}`);
         // Update any existing Sci-Hub links on the page if the host has changed
-        document.querySelectorAll("h3>a[host*='sci-hub']").forEach((element) => {
-          if (element.host !== links[0].host) { // Check if host is different before changing
-            element.host = links[0].host;
+        document.querySelectorAll("h3>a[href*='sci-hub']").forEach((element) => {
+          if (element.host !== primaryHost) { // Check if host is different before changing
+            element.host = primaryHost;
           }
         });
       } else {
@@ -205,7 +247,7 @@ async function updateSciHubUrl() {
     } else {
       // Not time to fetch from Wikipedia yet, try to use cached Wikipedia URL
       if (storedData.sci_hub_url) {
-        SCIHUB_QUERY = storedData.sci_hub_url;
+        SCIHUB_QUERY = normalizeBaseUrl(storedData.sci_hub_url);
         console.log(`Using cached (Wikipedia-derived) Sci-Hub URL: ${SCIHUB_QUERY}`);
       } else {
         // This means it's not time to update, but there's no cached Wikipedia URL.
@@ -218,7 +260,7 @@ async function updateSciHubUrl() {
     console.error("Error during Wikipedia Sci-Hub URL update process:", error);
     // If this process fails, SCIHUB_QUERY retains its initial global default value,
     // or a custom URL if that was successfully processed before an error here (unlikely path).
-    // The global default `let SCIHUB_QUERY = "https://sci-hub.se/";` is the ultimate fallback.
+    // The global default `DEFAULT_SCIHUB_URL` is the ultimate fallback.
     console.log(`Falling back to/retaining existing Sci-Hub URL: ${SCIHUB_QUERY} after Wikipedia processing error.`);
   }
 }
@@ -233,7 +275,7 @@ async function updateSciHubUrl() {
 async function getDoiFromCache(title) {
   if (SKIP_DOI_CACHE_LOOKUP) return null;
   try {
-    const result = await browser.storage.local.get(title);
+    const result = await extensionStorage.get(title);
     // Check if the result object is not empty and contains the title as a key
     if (result && Object.keys(result).length > 0 && result[title]) {
       // console.log(`DOI found in cache for "${title}": ${result[title]}`);
@@ -420,7 +462,7 @@ async function processScholarResult(element) {
         // Cache the DOI found from URL
         try {
           const cacheObj = { [title]: doi };
-          await browser.storage.local.set(cacheObj);
+          await extensionStorage.set(cacheObj);
           // console.log(`DOI from URL cached for "${title}": ${doi}`);
         } catch (cacheError) {
           console.error(
@@ -440,7 +482,7 @@ async function processScholarResult(element) {
         // Cache the DOI found from CrossRef
         try {
           const cacheObj = { [title]: doi };
-          await browser.storage.local.set(cacheObj);
+          await extensionStorage.set(cacheObj);
           // console.log(`DOI from CrossRef cached for "${title}": ${doi}`);
         } catch (cacheError) {
           console.error(
@@ -459,13 +501,13 @@ async function processScholarResult(element) {
       // might have failed to get a fresh URL, and `SCIHUB_QUERY` is still the hardcoded default,
       // and no `sci_hub_url` (from Wikipedia) is in cache.
       // This provides a last-minute chance to refresh `SCIHUB_QUERY` before constructing the link.
-      const isDefaultQuery = SCIHUB_QUERY === "https://sci-hub.se/";
-      const cachedSciHubUrl = await browser.storage.local.get("sci_hub_url");
+      const isDefaultQuery = SCIHUB_QUERY === DEFAULT_SCIHUB_URL;
+      const cachedSciHubUrl = await extensionStorage.get("sci_hub_url");
       if (!SCIHUB_QUERY || (isDefaultQuery && !cachedSciHubUrl.sci_hub_url)) {
         console.warn(`SCIHUB_QUERY ('${SCIHUB_QUERY}') appears to be default or stale; attempting refresh before use.`);
         await updateSciHubUrl(); // Attempt a refresh.
       }
-      let newURL = SCIHUB_QUERY + doi;
+      let newURL = normalizeBaseUrl(SCIHUB_QUERY) + doi;
       // Some DOIs might resolve to an HTML page on Sci-Hub directly, remove trailing /html
       if (newURL.endsWith("\/html")) {
         newURL = newURL.substring(0, newURL.length - 5);
